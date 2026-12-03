@@ -345,15 +345,29 @@ def test_another_units_template_is_not_listed_but_can_be_copied(ctx: dict) -> No
     async def rows(s):
         other = await make_facility(s, await s.get(OrgUnit, uuid.UUID(ctx["a"]["district"])))
         await make_employee(s, await s.get(OrgUnit, uuid.UUID(fac)), "admin", login=login, password=PASSWORD)
-        await invalidate_tree_caches()  # the cached scopes do not know the new facility yet
-        return str(other.id)
+        # … and another district of the region with a facility of its own
+        reg = await s.get(OrgUnit, uuid.UUID(region))
+        far = OrgUnit(level="district", parent_id=reg.id, country_id=COUNTRY_ID, region_id=reg.region_id, district_id=uuid.UUID(ctx["spare_district"]), name=f"T-{ctx['tag']}2 tumani", code=f"TD{ctx['tag']}2", sort_order=2, settings={})
+        s.add(far)
+        await s.flush()
+        far_fac = await make_facility(s, far)
+        await invalidate_tree_caches()  # the cached scopes do not know the new units yet
+        return str(other.id), str(far.id), str(far_fac.id)
 
-    other = db(c, rows)
+    other, far, far_fac = db(c, rows)
     mine = bearer(staff_token(c, login, PASSWORD))  # an administrator of the facility only
     ids = lambda unit, **q: {x["id"] for x in c.get(f"{API}/units/{unit}/templates", params=q, headers=h(ctx, "admin-a")).json()}  # noqa: E731
     src = c.post(f"{API}/units/{region}/templates", json={"name": "T-templates Boshqa muassasa", "unitIds": [other]}, headers=h(ctx, "admin-a")).json()
     assert src["id"] not in ids(fac) and src["id"] in ids(fac, others=True)
     assert src["id"] in ids(other) and src["id"] in ids(region)
+    # the same for every way a template can be bound elsewhere; one bound here as well (or to the district above) stays
+    make = lambda unit, bound: c.post(f"{API}/units/{unit}/templates", json={"name": "T-templates Bog‘langan", "unitIds": bound}, headers=h(ctx, "admin-a")).json()["id"]  # noqa: E731
+    elsewhere = {make(region, [far]), make(region, [far_fac]), make(ctx["a"]["district"], [other]), make(region, [far, other])}
+    here = {make(region, [fac, far_fac]), make(region, [ctx["a"]["district"]]), make(region, [])}
+    listed = ids(fac)
+    assert not (elsewhere & listed) and here <= listed and elsewhere <= ids(fac, others=True)
+    # the region sees them all; the other district's facility sees the three bound to it or to its district
+    assert here | elsewhere <= ids(region) and len(elsewhere & ids(far_fac)) == 3
     # the facility takes it over: the copy is its own (not the region's), free of the source's binding
     r = c.post(f"{API}/templates/{src['id']}/duplicate", json={"name": "T-templates Olingan", "unitIds": [], "ownerUnitId": fac}, headers=mine)
     assert r.status_code == 201, r.text
