@@ -67,6 +67,9 @@ class TemplateQuery(CamelModel):
     # only templates USABLE at this unit (a unit under the path unit): owner on the unit's path and either no
     # unit bindings or one of them on that path
     unit_id: str | None = None
+    # also the templates of the units above that are bound only to units off this unit's line — hidden from its own
+    # list, they are what "from another unit" copies from
+    others: bool = False
     search: str | None = Field(default=None, max_length=200)
 
 
@@ -115,6 +118,9 @@ class TemplateDuplicateIn(CamelModel):
 
     name: str | None = Field(default=None, min_length=1, max_length=200)
     unit_ids: list[str] | None = Field(default=None, max_length=100)
+    #: the unit the copy is made FOR (it must lie in the caller's scope): the copy is its own, whoever owns the
+    #: source. Default: the source's owner.
+    owner_unit_id: str | None = Field(default=None, max_length=64)
 
 
 class DefaultReceiptIn(CamelModel):

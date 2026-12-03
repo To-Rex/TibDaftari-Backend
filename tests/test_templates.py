@@ -12,7 +12,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from app.infrastructure.db.models import AttributeSchema, Category, District, Order, OrderItem, Patient
+from app.infrastructure.db.models import AttributeSchema, Category, District, Order, OrderItem, OrgUnit, Patient
 from app.infrastructure.db.session import session_scope
 from app.modules.files.service import decode_data_url
 from app.modules.templates import service as tpl_service
@@ -21,7 +21,20 @@ from app.modules.templates.renderer import expressions as ex
 from app.modules.templates.service import sample_values
 from fastapi.testclient import TestClient
 
-from tests.helpers import API, COUNTRY_ID, app_instance, bearer, make_employee, make_role, make_tree, seed, staff_token
+from tests.helpers import (
+    API,
+    COUNTRY_ID,
+    app_instance,
+    bearer,
+    db,
+    invalidate_tree_caches,
+    make_employee,
+    make_facility,
+    make_role,
+    make_tree,
+    seed,
+    staff_token,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT_DIR = ROOT / "tests" / "out"
@@ -320,6 +333,42 @@ def test_templates_api_lifecycle(ctx: dict) -> None:
     r = c.post(f"{API}/templates/{bound['id']}/preview.pdf", json={"doc": {**doc, "paper": "A5"}}, headers=h(ctx, "admin-a"))
     assert r.status_code == 200 and r.content[:5] == b"%PDF-"
     assert c.post(f"{API}/templates/{bound['id']}/preview.pdf", headers=h(ctx, "admin-b")).status_code == 403
+
+
+def test_another_units_template_is_not_listed_but_can_be_copied(ctx: dict) -> None:
+    """A template of the region bound to ANOTHER facility is not in this facility's list; `others` offers it for
+    copying, and the copy is this facility's own — the other one never sees it."""
+    c: TestClient = ctx["client"]
+    region, fac = ctx["a"]["region"], ctx["a"]["facility"]
+    login = f"t-templates-fadmin-{uuid.uuid4().hex[:8]}"
+
+    async def rows(s):
+        other = await make_facility(s, await s.get(OrgUnit, uuid.UUID(ctx["a"]["district"])))
+        await make_employee(s, await s.get(OrgUnit, uuid.UUID(fac)), "admin", login=login, password=PASSWORD)
+        await invalidate_tree_caches()  # the cached scopes do not know the new facility yet
+        return str(other.id)
+
+    other = db(c, rows)
+    mine = bearer(staff_token(c, login, PASSWORD))  # an administrator of the facility only
+    ids = lambda unit, **q: {x["id"] for x in c.get(f"{API}/units/{unit}/templates", params=q, headers=h(ctx, "admin-a")).json()}  # noqa: E731
+    src = c.post(f"{API}/units/{region}/templates", json={"name": "T-templates Boshqa muassasa", "unitIds": [other]}, headers=h(ctx, "admin-a")).json()
+    assert src["id"] not in ids(fac) and src["id"] in ids(fac, others=True)
+    assert src["id"] in ids(other) and src["id"] in ids(region)
+    # the facility takes it over: the copy is its own (not the region's), free of the source's binding
+    r = c.post(f"{API}/templates/{src['id']}/duplicate", json={"name": "T-templates Olingan", "unitIds": [], "ownerUnitId": fac}, headers=mine)
+    assert r.status_code == 201, r.text
+    copy = r.json()
+    assert copy["ownerUnitId"] == fac and copy["unitIds"] == [] and copy["status"] == "draft"
+    assert copy["id"] in ids(fac) and copy["id"] not in ids(other) and copy["id"] not in ids(other, others=True)
+    # … and theirs to change; the source stays as it was
+    assert c.put(f"{API}/templates/{copy['id']}", json={"name": "T-templates O‘zgartirilgan"}, headers=mine).status_code == 200
+    assert c.get(f"{API}/templates/{src['id']}", headers=mine).json()["name"] == "T-templates Boshqa muassasa"
+    # without `unitIds` the source's bindings follow only where they lie under the new owner
+    r = c.post(f"{API}/templates/{src['id']}/duplicate", json={"ownerUnitId": fac}, headers=mine)
+    assert r.status_code == 201 and r.json()["ownerUnitId"] == fac and r.json()["unitIds"] == []
+    # a copy can only be made for a unit of one's own scope
+    assert c.post(f"{API}/templates/{src['id']}/duplicate", json={"ownerUnitId": other}, headers=mine).status_code == 403
+    assert c.post(f"{API}/templates/{src['id']}/duplicate", json={"ownerUnitId": ctx["b"]["facility"]}, headers=h(ctx, "admin-a")).status_code == 403
 
 
 def test_assets_api(ctx: dict) -> None:

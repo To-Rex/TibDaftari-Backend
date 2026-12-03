@@ -12,7 +12,9 @@ Ownership: a template / asset belongs to `owner_unit_id` (a unit of any level) a
 subtree; `template_units` narrows a template to some units (and their subtrees) — no rows = the whole subtree.
 A template is USABLE at a unit when its owner lies on the unit's path (root → unit) and it has no bindings or one
 of them lies on that path. Management lists (`/units/{unit_id}/templates`) show the owners on the path AND in the
-subtree (`scope.lineage_ids`); id-addressed writes need the owner in the caller's scope or above one of their units.
+subtree (`scope.lineage_ids`) — except a template of a unit above that is bound only to units off this unit's line
+(another district's): `others=true` adds those, for copying. Id-addressed writes need the owner in the caller's
+scope or above one of their units; a copy made for a unit (`ownerUnitId`) is that unit's own.
 
 Snapshot format (JSON-serialisable)::
 
@@ -288,16 +290,18 @@ async def template_dto(session: AsyncSession, t: ResultTemplate) -> TemplateOut:
 
 
 async def list_templates(session: AsyncSession, scope: UnitScope, q: TemplateQuery) -> list[TemplateOut]:
-    """Templates managed from the unit (owner on its path or in its subtree): status exact, serviceTypeId → bound or
-    generic, `unitId` → only those usable at that unit (must lie under the path unit, else nothing), folded search
-    on name; updatedAt desc."""
+    """Templates managed from the unit (owner on its path or in its subtree, and not bound only to units off its
+    line unless `others`): status exact, serviceTypeId → bound or generic, `unitId` → only those usable at that unit
+    (must lie under the path unit, else nothing), folded search on name; updatedAt desc."""
     path_ids: list[uuid.UUID] | None = None
     if q.unit_id:
         uid = _parse_uuid(q.unit_id)
         if uid is None or not scope.contains(uid):
             return []
         path_ids = await ancestor_ids(session, uid)
-    rows = await repo.list_templates(session, scope.lineage_ids, status=q.status, service_type_id=_parse_uuid(q.service_type_id), path_ids=path_ids)
+    rows = await repo.list_templates(
+        session, scope.lineage_ids, status=q.status, service_type_id=_parse_uuid(q.service_type_id), path_ids=path_ids, reach_ids=None if q.others else scope.lineage_ids
+    )
     kept = [t for t in rows if matches(t.name, q.search)]
     bound = await _bindings(session, kept)
     return [template_out(t, bound.get(t.id, [])) for t in kept]
@@ -498,13 +502,24 @@ async def set_status(session: AsyncSession, template_id: uuid.UUID, status: str,
 
 
 async def duplicate_template(session: AsyncSession, template_id: uuid.UUID, staff: StaffPrincipal, meta: RequestMeta, body: TemplateDuplicateIn | None = None) -> TemplateOut:
-    """Copy as draft v1 usage 0 named "<name> (nusxa)" with bindings and doc copied, owned by the source's owner;
-    `body` may rename the copy and bind it to other units of the owner's subtree."""
+    """Copy as draft v1 usage 0 named "<name> (nusxa)" with bindings and doc copied; `body` may rename the copy, bind
+    it to other units of the owner's subtree and name the unit it is made for (`ownerUnitId`, in the caller's scope:
+    403 / 404 otherwise) — else it stays with the source's owner. A copy made for another unit keeps only the
+    source's bindings that lie under it."""
     src = await get_template_or_404(session, template_id, staff)
     src_units = (await _bindings(session, [src])).get(src.id, [])
-    unit_ids = await _resolve_unit_ids(session, src.owner_unit_id, body.unit_ids) if body and body.unit_ids is not None else list(src_units)
+    owner_id = src.owner_unit_id
+    subtree: list[uuid.UUID] | None = None
+    if body and body.owner_unit_id and _parse_uuid(body.owner_unit_id) != owner_id:
+        staff.require_unit(body.owner_unit_id)
+        owner = await load_scope(session, body.owner_unit_id)
+        if owner is None:
+            raise NotFoundError(MSG_UNIT_NOT_FOUND)
+        owner_id, subtree = owner.id, owner.descendant_ids
+        src_units = [u for u in src_units if owner.contains(u)]
+    unit_ids = await _resolve_unit_ids(session, owner_id, body.unit_ids, subtree) if body and body.unit_ids is not None else list(src_units)
     row = ResultTemplate(
-        owner_unit_id=src.owner_unit_id,
+        owner_unit_id=owner_id,
         name=(body.name.strip() if body and body.name else f"{src.name} (nusxa)"),
         description=src.description,
         status="draft",

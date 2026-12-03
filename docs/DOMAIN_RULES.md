@@ -654,7 +654,7 @@ verbatim in the UI.
 * `publishSchema`: no fields → 422 empty; sets published; no version bump.
 
 ## 6. Templates
-* `list(q)` (`GET /units/{id}/templates`): the lineage of the unit; status exact; serviceTypeId → `serviceTypeIds contains id OR serviceTypeIds empty`; `unitId` → templates **usable at** that unit: owner on the unit's path and either no `unitIds` or one of them on that path; search on name; sort updatedAt desc; full `doc` included.
+* `list(q)` (`GET /units/{id}/templates`): the lineage of the unit, without the templates of the units above that are bound only to units off this unit's line (another district's) — `others=true` adds those (what "from another unit" copies from); status exact; serviceTypeId → `serviceTypeIds contains id OR serviceTypeIds empty`; `unitId` → templates **usable at** that unit: owner on the unit's path and either no `unitIds` or one of them on that path; search on name; sort updatedAt desc; full `doc` included.
 * **Ownership and unit bindings**: `ownerUnitId` (any level) — usable in the owner's whole subtree; `unitIds` =
   rows of `template_units (template_id, unit_id)` that narrow it to some units **and their subtrees** (empty = the
   whole subtree); every id must lie inside the owner's subtree (404 "Birlik topilmadi"). **Resolution**
@@ -662,7 +662,7 @@ verbatim in the UI.
   root → facility path and whose bindings are empty or include a unit on that path — the approval chain
   (explicit/default → active bound → active generic) and order-scope coverage only consider these.
 * `save` update: `version += 1` iff payload has `doc` AND status == active; doc/serviceTypeIds/categoryIds/unitIds replaced wholesale. Create (`POST /units/{id}/templates`) defaults: owner = the path unit, name 'Yangi shablon', status draft, version 1, scope item, language uz, doc = emptyDoc (A4 portrait #ffffff margin 40, elements []), usage 0.
-* `setStatus`: active with 0 elements → 422 empty. `duplicate {name?, unitIds?}`: name `"<name> (nusxa)"`, status draft, version 1, usage 0, bindings copied unless `unitIds` overrides them (a unit takes over another unit's template as its own copy this way). `delete`: active → 409 active; else soft delete.
+* `setStatus`: active with 0 elements → 422 empty. `duplicate {name?, unitIds?, ownerUnitId?}`: name `"<name> (nusxa)"`, status draft, version 1, usage 0, bindings copied unless `unitIds` overrides them; `ownerUnitId` = the unit the copy is made for (in the caller's scope, else 403) — the copy is that unit's own and keeps only the source's bindings under it; without it the copy stays with the source's owner (a unit takes over another unit's template as its own copy this way — a copy left with an owner above would show in every unit below that owner). `delete`: active → 409 active; else soft delete.
 * `default-receipt` (`POST /units/{id}/templates/default-receipt {name?, unitIds?, paper, language?}`): seeds the standard cheque (RENDERER_SPEC) as a draft owned by the path unit, bound to `unitIds` (empty = its whole subtree).
 * `listAssets` / `uploadAsset({kind,name,url(dataURI),width,height,employeeId?})` (`/units/{id}/assets`, owned by the unit) → store bytes in stored_files; `url` returned = `/api/v1/files/{fileId}` (public GET, cacheable, sniffed mime).
 * Render context: `org` (the organisation — the nearest non-facility unit above the facility: name, shortName,

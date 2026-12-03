@@ -40,9 +40,11 @@ async def list_templates(
     status: str | None = None,
     service_type_id: uuid.UUID | None = None,
     path_ids: Sequence[uuid.UUID] | None = None,
+    reach_ids: Sequence[uuid.UUID] | None = None,
 ) -> Sequence[ResultTemplate]:
     """Alive templates owned by one of `owner_ids`, updated_at desc; `service_type_id` → bound to it OR generic
-    (empty); `path_ids` (root → unit) → only those USABLE at that unit (owner on the path, bindings allow it)."""
+    (empty); `path_ids` (root → unit) → only those USABLE at that unit (owner on the path, bindings allow it);
+    `reach_ids` → not the ones bound only to units outside that set."""
     if not owner_ids:
         return []
     stmt = select(ResultTemplate).where(ResultTemplate.owner_unit_id.in_(owner_ids), alive(ResultTemplate))
@@ -56,6 +58,8 @@ async def list_templates(
         if not path_ids:
             return []
         stmt = stmt.where(ResultTemplate.owner_unit_id.in_(path_ids), _bindings_allow(path_ids))
+    if reach_ids is not None:
+        stmt = stmt.where(_bindings_allow(reach_ids))
     stmt = stmt.order_by(ResultTemplate.updated_at.desc(), ResultTemplate.id.desc())
     return (await session.execute(stmt)).scalars().all()
 
